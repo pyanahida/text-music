@@ -177,3 +177,19 @@ pre.score-view .tk.on {
   font-weight: 600;
   box-shadow: 0 0 0 2px rgba(255, 213, 74, .38), 0 0 12px rgba(255, 213, 74, .35);
 }
+
+/* ===== 自动换行 ↔ 出屏横向滑动 切换 ===== */
+textarea.wrap-on,
+pre.score-view.wrap-on {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+textarea.wrap-on { overflow-x: hidden; }
+
+/* 按钮点亮态：跟高亮同一个黄，暗示"当前是换行模式" */
+#wrap[aria-pressed="true"] {
+  background: rgba(255, 213, 74, .14);
+  border-color: rgba(255, 213, 74, .45);
+  color: #ffd54a;
+}

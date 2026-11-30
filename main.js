@@ -25,6 +25,16 @@
   const importBtn = $('#import');
   const exportBtn = $('#export');
   const fileInput = $('#fileInput');
+  // 兼容旧版 index.html：没写 #wrap 时就地补一个，覆盖文件时按钮不会丢
+  let wrapBtn = $('#wrap');
+  if (!wrapBtn) {
+    wrapBtn = document.createElement('button');
+    wrapBtn.id = 'wrap';
+    wrapBtn.className = 'secondary';
+    wrapBtn.type = 'button';
+    const controls = document.querySelector('.controls');
+    if (controls) controls.appendChild(wrapBtn);
+  }
   const statusEl = $('#status');
   const errorsEl = $('#errors');
 
@@ -35,6 +45,7 @@
   view.setAttribute('aria-label', '乐谱（播放中只读）');
 
   let mode = 'idle';            // idle | playing | paused
+  let wrapOn = false;           // false = 不换行横向滑动 / true = 自动换行
   let cached = null;            // { res, text, noteCount }
   let raf = 0;
   let savedScroll = 0;
@@ -51,6 +62,32 @@
   function setStatus(text, cls) {
     statusEl.textContent = text;
     statusEl.className = 'status' + (cls ? ' ' + cls : '');
+  }
+
+  // 自动换行 / 出屏横向滑动：同时作用于编辑态 textarea 与播放态只读 pre
+  // wrap 属性与 CSS 类双保险，避免某些内核只认 HTML 属性而不吃 white-space
+  function applyWrap() {
+    const active = view.parentNode ? view : textarea;
+    const top = active.scrollTop;
+    const left = active.scrollLeft;
+
+    textarea.setAttribute('wrap', wrapOn ? 'soft' : 'off');
+    textarea.classList.toggle('wrap-on', wrapOn);
+    view.classList.toggle('wrap-on', wrapOn);
+
+    wrapBtn.textContent = wrapOn ? '↔ 出屏滑动' : '↩ 自动换行';
+    wrapBtn.setAttribute('aria-pressed', String(wrapOn));
+    wrapBtn.title = wrapOn
+      ? '当前：自动换行。点击切回不换行、出屏可横向滑动'
+      : '当前：不换行（出屏横向滑动）。点击切到自动换行';
+
+    active.scrollTop = top;
+    active.scrollLeft = left;
+  }
+
+  function toggleWrap() {
+    wrapOn = !wrapOn;
+    applyWrap();
   }
 
   function renderErrors(errors) {
@@ -351,6 +388,7 @@
   }
 
   playBtn.addEventListener('click', onPlayClick);
+  wrapBtn.addEventListener('click', toggleWrap);
 
   stopBtn.addEventListener('click', function () {
     finish('■ 已停止');
@@ -378,6 +416,7 @@
   });
 
   textarea.value = SAMPLE;
+  applyWrap();          // 同步按钮文案、aria-pressed 与 textarea 的 wrap 属性
   setStatus('就绪');
 
 })();
