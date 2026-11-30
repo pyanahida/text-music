@@ -1,0 +1,109 @@
+{
+    name: ["Text music script", "TMS"]
+    
+    styles: [
+        "attr" #BB7700 #40A4E8
+        "sign" > "type"
+        "note" > "keyword"
+    ]
+    
+    defines: [
+        // Global
+        "bpm": {
+            match: /(#)(BPM) (\d+(\.\d+)?)(?=\n)/
+            1: "sign"
+            2: "attr"
+            3: "number"
+        }
+        "beat": {
+            match: /(#)(BEAT) (\d+) (\d+)(?=\n)/
+            1: "sign"
+            2: "attr"
+            3: "number"
+            4: "number"
+        }
+        "scale": {
+            match: /(#)(SCALE) ([A-G][#b]*)(?=\n)/
+            1: "sign"
+            2: "attr"
+            3: "propKey"
+        }
+        "part": {
+            match: /(#)(PART) (\d+)(?=\n)/
+            1: "sign"
+            2: "attr"
+            3: "number"
+        }
+        
+        // Change / Inline
+        "exbpm": {
+            match: /(##)(BPM) (\d+(\.\d+)?)(?=[\n>])/
+            1: "sign"
+            2: "attr"
+            3: "number"
+        }
+        "exbeat": {
+            match: /(##)(BEAT) (\d+) (\d+)(?=\n)/
+            1: "sign"
+            2: "attr"
+            3: "number"
+            4: "number"
+        }
+        "exscale": {
+            match: /(##)(SCALE) ([A-G][#b]*)(?=[\n>])/
+            1: "sign"
+            2: "attr"
+            3: "propKey"
+        }
+        "expart": {
+            match: /(##)(PART) (\d+)(?=\n)/
+            1: "sign"
+            2: "attr"
+            3: "number"
+        }
+        
+        // Inline
+        "exinline": {
+            start: {match: /</, 0: "sign"}
+            end: {match: />/, 0: "sign"}
+            contains: [
+                {include:"exbpm"}
+                {include:"scale"}
+            ]
+        }
+        
+        // Note
+        "single_note": {
+            match: /([AB]0|[A-G][1-7]|C8|N)/
+            0: "note"
+        }
+        "note": {
+            match: /(?<=[\n\s])(\d+)(.+?)(\.*)?(?=[\s-])/
+            1: "number"
+            2: {
+                include: "single_note"
+            }
+            3: "sign"
+        }
+        
+        // Other
+        "tie": {
+            match: /-/
+            0: "sign"
+        }
+    ]
+    
+    contains: [
+        { include: "bpm" }
+        { include: "beat" }
+        { include: "scale" }
+        { include: "part" }
+        { include: "exbpm" }
+        { include: "exbeat" }
+        { include: "exscale" }
+        { include: "expart" }
+        { include: "exinline" }
+        { include: "note" }
+        { include: "tie" }
+    ]
+}
