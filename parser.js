@@ -1,17 +1,17 @@
 /* parser.js —— v2.4 终极版（力度修饰前一个音符）
- * 补丁：完整支持行内 / 跨行连音线 "-"
- *   - "-" 不占时值、不生成音符，只把"前一个音"标记成待延长
- *   - 下一个同音高音符到来时，把它的时值并入前一个音（合成一个长音）
- *   - 跨行时前一个音已经变成 event，直接给 event.dur 加秒数
- *   - 末尾悬空的延音线、两端音高不一致、和弦/装饰音，都会明确报错
- *   - 出口处做 Number.isFinite 兜底，界面不再出现 NaN 秒
+ * 补丁 1：完整支持行内 / 跨行连音线 "-"
+ * 补丁 2：为每个事件附带源文本位置 src / srcList，供播放时高亮
+ *   - src     = { line, start, end, text }，对应原始行内的字符区间
+ *   - srcList = 同一个发声事件覆盖的所有 token（连音线合并时会变长）
+ *   - spans   = 全谱 token 位置清单（去重），供只读层精确切分
+ * 补丁 3：Number.isFinite 兜底，界面不再出现 NaN 秒
  */
 (function (global) {
   'use strict';
 
   const { MIDI_MIN, MIDI_MAX, EPS, KEY_SIGNATURES, DYNAMICS } = global.MusicTheory;
   const { parseNoteToken } = global.MusicPitch;
-  const { parseGlobalCommand, tokenize } = global.MusicCommands;
+  const { parseGlobalCommand } = global.MusicCommands;
 
   function midiToFreq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
   function fmtBeats(x) { return String(Math.round(x * 1000) / 1000); }
@@ -21,6 +21,36 @@
     return total;
   }
 
+  // 与 commands.js 的 tokenize 完全同构，但额外保留每个 token 在行内的列区间
+  function tokenizeWithPos(line) {
+    const matcher = /<[^>]+>|\{[a-zA-Z.]+\}|\([^)]+\)|\.+|[^\s(){}]+/g;
+    const raw = [];
+    let m;
+    while ((m = matcher.exec(line)) !== null) {
+      raw.push({ text: m[0], start: m.index, end: m.index + m[0].length });
+    }
+    const out = [];
+    for (let j = 0; j < raw.length; j++) {
+      let cur = { text: raw[j].text, start: raw[j].start, end: raw[j].end };
+      if (/^\d+$/.test(cur.text) && j + 1 < raw.length && raw[j + 1].text.startsWith('(')) {
+        cur.text += raw[j + 1].text; cur.end = raw[j + 1].end; j++;
+      }
+      if (cur.text.includes(')') && cur.text.endsWith(')')) {
+        while (j + 1 < raw.length) {
+          const nx = raw[j + 1];
+          if (nx.text.startsWith('{') || /^\.+$/.test(nx.text)) {
+            cur.text += nx.text; cur.end = nx.end; j++;
+          } else break;
+        }
+      }
+      if (!cur.text.includes('(') && j + 1 < raw.length && raw[j + 1].text.startsWith('{')) {
+        cur.text += raw[j + 1].text; cur.end = raw[j + 1].end; j++;
+      }
+      out.push(cur);
+    }
+    return out;
+  }
+
   function parseScore(text) {
     const errors = [];
     const state = { bpm: 120, beats: 4, beatUnit: 4, scale: 'C', parts: 1 };
@@ -28,9 +58,12 @@
 
     const rawValidLines = [];
     for (let i = 0; i < lines.length; i++) {
-      let rawLine = lines[i].trim();
-      if (!rawLine) continue;
-      rawValidLines.push({ text: rawLine, lineNo: i + 1 });
+      const original = lines[i];
+      const trimmed = original.trim();
+      if (!trimmed) continue;
+      // pad = 行首被 trim 掉的空白数，用来把列号还原到原始行
+      const pad = original.indexOf(trimmed);
+      rawValidLines.push({ text: trimmed, lineNo: i + 1, pad: pad < 0 ? 0 : pad });
     }
 
     const labels = {};
@@ -45,6 +78,7 @@
     let events = [];
     let absoluteTime = 0;
     const allMeasures = [];
+    const spanMap = new Map();   // "line:start" -> { line, start, end, text }
 
     // 每个声部一条连音线状态，跨行、跨 ##GOTO 跳转都保留
     const tieStates = [];
@@ -94,15 +128,15 @@
         }
       }
 
-      const chunk = [{ text: currentLineText, lineNo: lineObj.lineNo }];
+      const chunk = [{ text: currentLineText, lineNo: lineObj.lineNo, pad: lineObj.pad }];
       pc++;
       while (chunk.length < state.parts && pc < rawValidLines.length) {
         let curText = rawValidLines[pc].text;
         if (curText.startsWith('#')) break;
-        chunk.push({ text: curText, lineNo: rawValidLines[pc].lineNo });
+        chunk.push({ text: curText, lineNo: rawValidLines[pc].lineNo, pad: rawValidLines[pc].pad });
         pc++;
       }
-      while (chunk.length < state.parts) chunk.push({ text: '', lineNo: chunk[0].lineNo });
+      while (chunk.length < state.parts) chunk.push({ text: '', lineNo: chunk[0].lineNo, pad: 0 });
 
       const measureState = { bpm: state.bpm, beats: state.beats, beatUnit: state.beatUnit, scale: state.scale };
       const measureNotes = [];
@@ -115,16 +149,27 @@
         if (!tieStates[pIdx]) tieStates[pIdx] = { active: false, target: null, midi: null, srcLine: null };
         const tie = tieStates[pIdx];
 
-        const tokens = tokenize(pLine.text);
+        const posTokens = tokenizeWithPos(pLine.text);
+        const tokens = posTokens.map((p) => p.text);
         let partBeats = 0;
 
-        // 记录当前声部最后一个生成的音符，用于被力度修饰
         let lastNoteInPart = null;
         let isCresc = false;
         let crescStartBeat = 0;
         let crescStartGain = 0;
 
-        for (const tok of tokens) {
+        for (let ti = 0; ti < tokens.length; ti++) {
+          const tok = tokens[ti];
+          const pos = posTokens[ti];
+          const src = {
+            line: pLine.lineNo,
+            start: (pLine.pad || 0) + pos.start,
+            end: (pLine.pad || 0) + pos.end,
+            text: tok
+          };
+          const srcKey = src.line + ':' + src.start;
+          if (!spanMap.has(srcKey)) spanMap.set(srcKey, src);
+
           // 1. 拦截修饰符
           if (tok.startsWith('{') && tok.endsWith('}')) {
             const cmd = tok.slice(1, -1).toLowerCase();
@@ -189,12 +234,11 @@
               finalGain = crescStartGain + (targetGain - crescStartGain) * t;
             }
 
-            const noteObj = { startBeat: partBeats, durBeats, midi, bpm, gain: finalGain };
+            const noteObj = { startBeat: partBeats, durBeats, midi, bpm, gain: finalGain, src, srcList: [src] };
             measureNotes.push(noteObj);
             lastNoteInPart = noteObj;
           };
 
-          // 先算出这一个 token 的总时值（和弦/装饰音按原逻辑不计附点）
           const groupBeats = calcBeats(
             n.denom,
             measureState.beatUnit,
@@ -206,13 +250,15 @@
           if (tie.active) {
             const repMidi = (!n.isChord && !n.isPod) ? n.midi : null;
             if (repMidi !== null && repMidi === tie.midi && tie.target) {
-              // target 还在本行 measureNotes 里 → 改拍数；否则已跨行变成 event → 改秒数
               if (measureNotes.indexOf(tie.target) !== -1) {
                 tie.target.durBeats += groupBeats;
               } else {
                 tie.target.dur += groupBeats * (60 / measureState.bpm);
               }
-              lastNoteInPart = tie.target;   // 后面再跟 "-" 时继续延长同一个音
+              // 长音覆盖的整段文本一起高亮
+              if (!tie.target.srcList) tie.target.srcList = tie.target.src ? [tie.target.src] : [];
+              tie.target.srcList.push(src);
+              lastNoteInPart = tie.target;
               tie.active = false;
               mergedByTie = true;
             } else {
@@ -243,7 +289,7 @@
         measureMaxBeats = Math.max(measureMaxBeats, partBeats);
       }
 
-      // 3. 落盘 events；顺手把"本行待延长的 noteObj"升级成 event 引用，供下一行跨行合并
+      // 3. 落盘 events；把"本行待延长的 noteObj"升级成 event 引用，供下一行跨行合并
       const noteToEvent = new Map();
       for (const nt of measureNotes) {
         const secPerBeat = 60 / nt.bpm;
@@ -252,7 +298,9 @@
           midi: nt.midi,
           freq: nt.midi === null ? null : midiToFreq(nt.midi),
           dur: nt.durBeats * secPerBeat,
-          gain: nt.gain
+          gain: nt.gain,
+          src: nt.src,
+          srcList: nt.srcList ? nt.srcList.slice() : (nt.src ? [nt.src] : [])
         };
         events.push(ev);
         noteToEvent.set(nt, ev);
@@ -275,7 +323,7 @@
       }
     }
 
-    // 5. 数值兜底：任何 NaN / Infinity 都不允许流到界面
+    // 5. 数值兜底
     const clean = events.filter(e => Number.isFinite(e.time) && Number.isFinite(e.dur));
     if (clean.length !== events.length) {
       errors.push({ line: 0, msg: '检测到无效时间戳或时值，已丢弃 ' + (events.length - clean.length) + ' 个事件' });
@@ -287,7 +335,15 @@
     }
 
     events.sort((a, b) => a.time - b.time);
-    return { events, errors, total: absoluteTime, bpm: state.bpm, beats: state.beats, beatUnit: state.beatUnit, measures: allMeasures };
+
+    // 6. token 位置清单（GOTO 重复行已去重），按行号 / 列号排序
+    const spans = Array.from(spanMap.values()).sort((a, b) => (a.line - b.line) || (a.start - b.start));
+
+    return {
+      events, errors, spans,
+      total: absoluteTime, bpm: state.bpm, beats: state.beats,
+      beatUnit: state.beatUnit, measures: allMeasures
+    };
   }
 
   global.MusicParser = { parseScore, midiToFreq, fmtBeats };

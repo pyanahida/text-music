@@ -1,4 +1,10 @@
-/* main.js —— v2.4 示例完全合规（力度写在音符后方） */
+/* main.js —— v2.4 示例完全合规（力度写在音符后方）
+ * 新增：播放时把 textarea 换成只读 <pre>，黄色高亮当前正在发声的音
+ *   - 播放中：textarea 移出 DOM（天然不可编辑），逐帧按 AudioContext 时钟高亮
+ *   - 暂停  ：换回 textarea，可继续编辑；再点"继续"时
+ *             文本没变 → 从暂停点续播；文本变了 → 从头重播
+ *   - 停止 / 播放结束 / 载入示例 / 导入：一律换回可编辑 textarea
+ */
 (function () {
   'use strict';
 
@@ -22,6 +28,20 @@
   const statusEl = $('#status');
   const errorsEl = $('#errors');
 
+  // 只读层：用 pre 而不是 p，才能保住等宽字体、空格和换行
+  const view = document.createElement('pre');
+  view.id = 'scoreView';
+  view.className = 'score-view';
+  view.setAttribute('aria-label', '乐谱（播放中只读）');
+
+  let mode = 'idle';            // idle | playing | paused
+  let cached = null;            // { res, text, noteCount }
+  let raf = 0;
+  let savedScroll = 0;
+  let lastSig = '';
+  let activeEls = [];
+  const spanMap = new Map();    // "line:start" -> <span class="tk">
+
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, (c) => (
       { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
@@ -43,8 +63,127 @@
     ).join('');
   }
 
+  // 按 parser 给出的 token 列区间，把整份乐谱切成可高亮的 span
+  function buildView(res, text) {
+    const lines = text.split(/\r?\n/);
+    const byLine = new Map();
+    for (const s of (res.spans || [])) {
+      if (!byLine.has(s.line)) byLine.set(s.line, []);
+      byLine.get(s.line).push(s);
+    }
+    for (const arr of byLine.values()) arr.sort((a, b) => a.start - b.start);
+
+    return lines.map((line, i) => {
+      const ln = i + 1;
+      const arr = byLine.get(ln) || [];
+      let out = '';
+      let cur = 0;
+      for (const s of arr) {
+        if (s.start < cur || s.start > line.length) continue;
+        out += escapeHtml(line.slice(cur, s.start));
+        out += '<span class="tk" data-key="' + ln + ':' + s.start + '">'
+             + escapeHtml(line.slice(s.start, Math.min(s.end, line.length))) + '</span>';
+        cur = Math.min(s.end, line.length);
+      }
+      out += escapeHtml(line.slice(cur));
+      return out;
+    }).join('\n');
+  }
+
+  function indexSpans() {
+    spanMap.clear();
+    const els = view.querySelectorAll('.tk');
+    for (let i = 0; i < els.length; i++) {
+      spanMap.set(els[i].getAttribute('data-key'), els[i]);
+    }
+  }
+
+  function mountView(res, text) {
+    if (!view.parentNode) {
+      savedScroll = textarea.scrollTop;
+      view.innerHTML = buildView(res, text);
+      textarea.parentNode.replaceChild(view, textarea);
+      view.scrollTop = 0;
+      indexSpans();
+    }
+  }
+
+  function restoreTextarea() {
+    if (view.parentNode) view.parentNode.replaceChild(textarea, view);
+    textarea.scrollTop = savedScroll || 0;
+  }
+
+  // 逐帧根据播放时钟高亮"正在响"的音；连音线合并的长音整段一起亮
+  function tick() {
+    if (mode !== 'playing' || !cached) return;
+    const t = MusicPlayer.getPosition();
+    if (t >= 0) {
+      const keys = [];
+      const seen = new Set();
+      const evs = cached.res.events;
+      for (let i = 0; i < evs.length; i++) {
+        const ev = evs[i];
+        if (ev.freq === null) continue;           // 休止符不算"正在播放的音"
+        if (ev.time <= t && t < ev.time + ev.dur) {
+          const list = ev.srcList || (ev.src ? [ev.src] : []);
+          for (let j = 0; j < list.length; j++) {
+            const k = list[j].line + ':' + list[j].start;
+            if (!seen.has(k)) { seen.add(k); keys.push(k); }
+          }
+        }
+      }
+      const sig = keys.join('|');
+      if (sig !== lastSig) {
+        for (let i = 0; i < activeEls.length; i++) activeEls[i].classList.remove('on');
+        activeEls = [];
+        for (let i = 0; i < keys.length; i++) {
+          const el = spanMap.get(keys[i]);
+          if (el) { el.classList.add('on'); activeEls.push(el); }
+        }
+        lastSig = sig;
+        if (activeEls.length) {
+          const el = activeEls[0];
+          const target = el.offsetTop - view.clientHeight / 2 + el.offsetHeight / 2;
+          view.scrollTop = Math.max(0, target);
+        }
+      }
+    }
+    raf = requestAnimationFrame(tick);
+  }
+
+  function startTicker() {
+    if (raf) cancelAnimationFrame(raf);
+    lastSig = '##init##';
+    activeEls = [];
+    raf = requestAnimationFrame(tick);
+  }
+
+  function stopTicker() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+  }
+
+  function clearHighlight() {
+    for (let i = 0; i < activeEls.length; i++) activeEls[i].classList.remove('on');
+    activeEls = [];
+    lastSig = '';
+  }
+
+  // 收尾：停止音频、换回可编辑框、按钮复位
+  function finish(statusText, cls) {
+    stopTicker();
+    MusicPlayer.stop(true);
+    clearHighlight();
+    restoreTextarea();
+    mode = 'idle';
+    cached = null;
+    playBtn.textContent = '▶ 播放';
+    if (statusText) setStatus(statusText, cls);
+  }
+
   function handlePlay() {
-    const res = MusicParser.parseScore(textarea.value);
+    const text = textarea.value;
+    const res = MusicParser.parseScore(text);
     renderErrors(res.errors);
 
     if (res.errors.length) {
@@ -59,9 +198,7 @@
     const noteCount = res.events.filter((e) => e.freq !== null).length;
 
     const ok = MusicPlayer.start(res.events, res.total, {
-      onEnd: function () {
-        setStatus('✅ 播放结束', 'ok');
-      }
+      onEnd: function () { finish('✅ 播放结束', 'ok'); }
     });
 
     if (!ok) {
@@ -69,10 +206,55 @@
       return;
     }
 
+    cached = { res: res, text: text, noteCount: noteCount };
+    mountView(res, text);
+    mode = 'playing';
+    playBtn.textContent = '⏸ 暂停';
     setStatus(
       '▶ 播放中… ' + noteCount + ' 个音符，约 ' + res.total.toFixed(2) + ' 秒',
       'playing'
     );
+    startTicker();
+  }
+
+  function pausePlayback() {
+    if (!MusicPlayer.pause()) {
+      // 内核不支持 suspend：按停止处理，不留半死状态
+      finish('■ 已停止');
+      return;
+    }
+    stopTicker();
+    clearHighlight();
+    restoreTextarea();
+    mode = 'paused';
+    playBtn.textContent = '▶ 继续';
+    setStatus('⏸ 已暂停 · 可继续编辑', '');
+  }
+
+  function resumePlayback() {
+    if (textarea.value !== cached.text) {
+      // 暂停期间改过谱子 → 从头播，避免旧声音对新文本
+      MusicPlayer.stop(true);
+      cached = null;
+      mode = 'idle';
+      handlePlay();
+      return;
+    }
+    mountView(cached.res, cached.text);
+    MusicPlayer.resume();
+    mode = 'playing';
+    playBtn.textContent = '⏸ 暂停';
+    setStatus(
+      '▶ 播放中… ' + cached.noteCount + ' 个音符，约 ' + cached.res.total.toFixed(2) + ' 秒',
+      'playing'
+    );
+    startTicker();
+  }
+
+  function onPlayClick() {
+    if (mode === 'idle') handlePlay();
+    else if (mode === 'playing') pausePlayback();
+    else resumePlayback();
   }
 
   function handleImportClick() {
@@ -90,13 +272,15 @@
        return;
     }
 
+    if (mode !== 'idle') finish('');
+
     setStatus('⏳ 正在读取文件...', '');
     const reader = new FileReader();
 
     reader.onload = function (evt) {
       let content = evt.target.result;
       if (content.charCodeAt(0) === 0xFEFF) content = content.slice(1);
-      
+
       textarea.value = content;
       textarea.dispatchEvent(new Event('input'));
       setStatus('⬆ 已导入 ' + file.name, 'ok');
@@ -122,7 +306,7 @@
     const stamp =
       now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()) +
       '_' + pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
-      
+
     const filename = 'score_' + stamp + '.tms';
 
     const blob = new Blob(['\uFEFF' + content], { type: 'text/plain;charset=utf-8' });
@@ -166,17 +350,16 @@
     }, 260);
   }
 
-  playBtn.addEventListener('click', handlePlay);
+  playBtn.addEventListener('click', onPlayClick);
 
   stopBtn.addEventListener('click', function () {
-    MusicPlayer.stop(false, function () {
-      setStatus('■ 已停止');
-    });
+    finish('■ 已停止');
   });
 
   resetBtn.addEventListener('click', function () {
-    MusicPlayer.stop(true);
+    finish('');
     textarea.value = SAMPLE;
+    textarea.scrollTop = 0;
     renderErrors(MusicParser.parseScore(textarea.value).errors);
     setStatus('已载入示例 · 点击播放', 'ok');
   });
@@ -190,7 +373,7 @@
   textarea.addEventListener('keydown', function (e) {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
-      handlePlay();
+      onPlayClick();
     }
   });
 
