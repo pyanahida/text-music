@@ -1,4 +1,11 @@
-/* parser.js —— v2.4 终极版（力度修饰前一个音符） */
+/* parser.js —— v2.4 终极版（力度修饰前一个音符）
+ * 补丁：完整支持行内 / 跨行连音线 "-"
+ *   - "-" 不占时值、不生成音符，只把"前一个音"标记成待延长
+ *   - 下一个同音高音符到来时，把它的时值并入前一个音（合成一个长音）
+ *   - 跨行时前一个音已经变成 event，直接给 event.dur 加秒数
+ *   - 末尾悬空的延音线、两端音高不一致、和弦/装饰音，都会明确报错
+ *   - 出口处做 Number.isFinite 兜底，界面不再出现 NaN 秒
+ */
 (function (global) {
   'use strict';
 
@@ -18,7 +25,7 @@
     const errors = [];
     const state = { bpm: 120, beats: 4, beatUnit: 4, scale: 'C', parts: 1 };
     const lines = text.split(/\r?\n/);
-    
+
     const rawValidLines = [];
     for (let i = 0; i < lines.length; i++) {
       let rawLine = lines[i].trim();
@@ -26,22 +33,23 @@
       rawValidLines.push({ text: rawLine, lineNo: i + 1 });
     }
 
-    const labels = {}; 
+    const labels = {};
     for (let i = 0; i < rawValidLines.length; i++) {
       const match = rawValidLines[i].text.match(/^##?\s*LABEL\s+(\S+)/i);
       if (match) {
         labels[match[1].toUpperCase()] = i;
-        rawValidLines[i].text = ''; 
+        rawValidLines[i].text = '';
       }
     }
 
-    const events = [];
+    let events = [];
     let absoluteTime = 0;
     const allMeasures = [];
 
+    // 每个声部一条连音线状态，跨行、跨 ##GOTO 跳转都保留
     const tieStates = [];
-    let pc = 0; 
-    const gotoCounts = {}; 
+    let pc = 0;
+    const gotoCounts = {};
 
     while (pc < rawValidLines.length) {
       const lineObj = rawValidLines[pc];
@@ -59,7 +67,7 @@
               errors.push({ line: lineObj.lineNo, msg: '未知的标签 “' + m[1] + '”' });
               pc++; continue;
             }
-            const gotoKey = lineObj.lineNo; 
+            const gotoKey = lineObj.lineNo;
             gotoCounts[gotoKey] = (gotoCounts[gotoKey] || 0) + 1;
             if (gotoCounts[gotoKey] > maxTimes) { pc++; } else { pc = labels[target]; }
             continue;
@@ -70,27 +78,27 @@
           if (m) { state.beats = parseInt(m[1], 10); state.beatUnit = parseInt(m[2], 10); }
           else { errors.push({ line: lineObj.lineNo, msg: '##BEAT 语法错误' }); }
           pc++; continue;
-        } 
+        }
         else if (currentLineText.toUpperCase().startsWith('##PART')) {
           const m = currentLineText.match(/^##\s*PART\s+(\d+)/i);
           if (m) { state.parts = parseInt(m[1], 10); }
           else { errors.push({ line: lineObj.lineNo, msg: '##PART 语法错误' }); }
           pc++; continue;
-        } 
+        }
         else {
           const m = currentLineText.match(/^##?\s*(\S+)\s*(.*)$/);
           if (m) {
             parseGlobalCommand(m[1], m[2].trim().split(/\s+/).filter(Boolean), state, errors, lineObj.lineNo);
           }
-          pc++; continue; 
+          pc++; continue;
         }
       }
 
       const chunk = [{ text: currentLineText, lineNo: lineObj.lineNo }];
-      pc++; 
+      pc++;
       while (chunk.length < state.parts && pc < rawValidLines.length) {
         let curText = rawValidLines[pc].text;
-        if (curText.startsWith('#')) break; 
+        if (curText.startsWith('#')) break;
         chunk.push({ text: curText, lineNo: rawValidLines[pc].lineNo });
         pc++;
       }
@@ -104,13 +112,14 @@
       for (let pIdx = 0; pIdx < chunk.length; pIdx++) {
         const pLine = chunk[pIdx];
         if (!pLine.text) continue;
-        if (!tieStates[pIdx]) tieStates[pIdx] = { pending: false, midi: null, noteRef: null };
+        if (!tieStates[pIdx]) tieStates[pIdx] = { active: false, target: null, midi: null, srcLine: null };
+        const tie = tieStates[pIdx];
 
         const tokens = tokenize(pLine.text);
         let partBeats = 0;
-        
+
         // 记录当前声部最后一个生成的音符，用于被力度修饰
-        let lastNoteInPart = null; 
+        let lastNoteInPart = null;
         let isCresc = false;
         let crescStartBeat = 0;
         let crescStartGain = 0;
@@ -119,9 +128,8 @@
           // 1. 拦截修饰符
           if (tok.startsWith('{') && tok.endsWith('}')) {
             const cmd = tok.slice(1, -1).toLowerCase();
-            
+
             if (DYNAMICS[cmd]) {
-              // 核心逻辑：力度修饰前一个音符
               if (!lastNoteInPart) {
                 errors.push({ line: pLine.lineNo, msg: '力度记号 “{' + cmd + '}” 前面没有任何音符，毫无用处' });
               } else {
@@ -131,7 +139,7 @@
               if (!lastNoteInPart) {
                 errors.push({ line: pLine.lineNo, msg: '{dim.} 前面没有任何音符' });
               } else {
-                isCresc = true; 
+                isCresc = true;
                 crescStartBeat = absoluteStartBeat + partBeats;
                 crescStartGain = lastNoteInPart.gain;
               }
@@ -155,87 +163,127 @@
           const n = parseNoteToken(tok, KEY_SIGNATURES[measureState.scale]);
           if (!n) { errors.push({ line: pLine.lineNo, msg: '无法识别 “' + tok + '”' }); continue; }
 
-          // [FIX] 延音线 "-": parseNoteToken 返回 { isTie: true }，没有 denom/dots。
-          // 旧代码没拦它，直接掉进 else 分支算 calcBeats(undefined, ...) => NaN，
-          // 污染 partBeats -> measureMaxBeats -> absoluteTime -> total = NaN 秒。
+          // 2a. 延音线：只做标记，绝不参与 calcBeats（原版会在这里算出 NaN）
           if (n.isTie) {
-            const tie = tieStates[pIdx];
-            if (!lastNoteInPart) {
-              errors.push({ line: pLine.lineNo, msg: '延音线 “-” 前面没有音符' });
+            const t = lastNoteInPart || tie.target;
+            if (!t) {
+              errors.push({ line: pLine.lineNo, msg: '延音线 “-” 前面没有任何音符' });
             } else {
-              tie.pending = true;
-              tie.midi = lastNoteInPart.midi;
-              tie.noteRef = lastNoteInPart;
+              tie.active = true;
+              tie.target = t;
+              tie.midi = t.midi;
+              tie.srcLine = pLine.lineNo;
             }
-            continue;
+            continue;   // 不占时值
           }
 
           const processNote = (midi, durBeats, bpm) => {
-            // [FIX] 消费上一条延音线：把后一个音的时值并入前一个音，合并成一个长音。
-            // 只有前一个音还在本小节（尚未转成 events）时才能合并；
-            // 跨小节的 "-" 退化为两个独立音，保证时间轴与音数都不丢。
-            const tie = tieStates[pIdx];
-            if (tie.pending) {
-              tie.pending = false;
-              if (midi === tie.midi && measureNotes.indexOf(tie.noteRef) !== -1) {
-                tie.noteRef.durBeats += durBeats;
-                lastNoteInPart = tie.noteRef;
-                return; // 不新增音符；外层仍会执行 partBeats += groupBeats
-              }
-              // 跨小节 / 音高不一致：按普通音符继续发声
-            }
-
             let finalGain = lastNoteInPart ? lastNoteInPart.gain : (DYNAMICS['mf'] || 0.75);
-            
-            // 如果处于渐变状态，计算当前音的插值
+
             if (isCresc) {
               const currentBeatAbs = absoluteStartBeat + partBeats;
               const elapsed = currentBeatAbs - crescStartBeat;
-              const totalCrescBeats = measureState.beats; 
+              const totalCrescBeats = measureState.beats;
               const t = Math.min(1, elapsed / totalCrescBeats);
-              // 暂时设定渐强到 ffff，渐弱到 pppp
               const targetGain = DYNAMICS[tok.includes('dim') ? 'pppppp' : 'ffffff'];
               finalGain = crescStartGain + (targetGain - crescStartGain) * t;
             }
-            
+
             const noteObj = { startBeat: partBeats, durBeats, midi, bpm, gain: finalGain };
             measureNotes.push(noteObj);
-            lastNoteInPart = noteObj; // 更新最后一个音符引用
+            lastNoteInPart = noteObj;
           };
 
-          let groupBeats = 0;
-          if (n.isChord) {
-            groupBeats = calcBeats(n.denom, measureState.beatUnit, 0);
-            for (const p of n.pitches) {
-              if (p.isPod) for (const exp of p.expanded) processNote(exp.midi, calcBeats(n.denom * exp.mul, measureState.beatUnit, exp.dots), measureState.bpm);
-              else processNote(p.midi, calcBeats(n.denom, measureState.beatUnit, p.dots), measureState.bpm);
+          // 先算出这一个 token 的总时值（和弦/装饰音按原逻辑不计附点）
+          const groupBeats = calcBeats(
+            n.denom,
+            measureState.beatUnit,
+            (n.isChord || n.isPod) ? 0 : n.dots
+          );
+
+          // 2b. 连音线消费：把当前音的时值并入"被延长的那个音"
+          let mergedByTie = false;
+          if (tie.active) {
+            const repMidi = (!n.isChord && !n.isPod) ? n.midi : null;
+            if (repMidi !== null && repMidi === tie.midi && tie.target) {
+              // target 还在本行 measureNotes 里 → 改拍数；否则已跨行变成 event → 改秒数
+              if (measureNotes.indexOf(tie.target) !== -1) {
+                tie.target.durBeats += groupBeats;
+              } else {
+                tie.target.dur += groupBeats * (60 / measureState.bpm);
+              }
+              lastNoteInPart = tie.target;   // 后面再跟 "-" 时继续延长同一个音
+              tie.active = false;
+              mergedByTie = true;
+            } else {
+              errors.push({
+                line: pLine.lineNo,
+                msg: repMidi === null
+                  ? '延音线只能连接单音，和弦/装饰音无法延续，已按独立音符处理'
+                  : '延音线两端音高不一致（' + tie.midi + ' → ' + repMidi + '），已按独立音符处理'
+              });
+              tie.active = false;
             }
-          } else if (n.isPod) {
-            groupBeats = calcBeats(n.denom, measureState.beatUnit, 0);
-            for (const exp of n.expanded) processNote(exp.midi, calcBeats(n.denom * exp.mul, measureState.beatUnit, exp.dots), measureState.bpm);
-          } else {
-            groupBeats = calcBeats(n.denom, measureState.beatUnit, n.dots);
-            processNote(n.midi, groupBeats, measureState.bpm);
           }
-          partBeats += groupBeats;
+
+          if (!mergedByTie) {
+            if (n.isChord) {
+              for (const p of n.pitches) {
+                if (p.isPod) for (const exp of p.expanded) processNote(exp.midi, calcBeats(n.denom * exp.mul, measureState.beatUnit, exp.dots), measureState.bpm);
+                else processNote(p.midi, calcBeats(n.denom, measureState.beatUnit, p.dots), measureState.bpm);
+              }
+            } else if (n.isPod) {
+              for (const exp of n.expanded) processNote(exp.midi, calcBeats(n.denom * exp.mul, measureState.beatUnit, exp.dots), measureState.bpm);
+            } else {
+              processNote(n.midi, groupBeats, measureState.bpm);
+            }
+          }
+          partBeats += groupBeats;   // 被合并的音不发声，但时间轴照常前进
         }
         measureMaxBeats = Math.max(measureMaxBeats, partBeats);
       }
 
+      // 3. 落盘 events；顺手把"本行待延长的 noteObj"升级成 event 引用，供下一行跨行合并
+      const noteToEvent = new Map();
       for (const nt of measureNotes) {
         const secPerBeat = 60 / nt.bpm;
-        events.push({
+        const ev = {
           time: absoluteTime + nt.startBeat * secPerBeat,
           midi: nt.midi,
           freq: nt.midi === null ? null : midiToFreq(nt.midi),
           dur: nt.durBeats * secPerBeat,
           gain: nt.gain
-        });
+        };
+        events.push(ev);
+        noteToEvent.set(nt, ev);
+      }
+      for (const tie of tieStates) {
+        if (tie && tie.active && tie.target && noteToEvent.has(tie.target)) {
+          tie.target = noteToEvent.get(tie.target);
+        }
       }
 
       const measureSecPerBeat = 60 / measureState.bpm;
       absoluteTime += measureMaxBeats * measureSecPerBeat;
       allMeasures.push({ lineNo: chunk[0].lineNo });
+    }
+
+    // 4. 全谱结束仍未被消费的延音线 = 悬空
+    for (const tie of tieStates) {
+      if (tie && tie.active) {
+        errors.push({ line: tie.srcLine || 0, msg: '延音线悬空：后面没有可连接的音符' });
+      }
+    }
+
+    // 5. 数值兜底：任何 NaN / Infinity 都不允许流到界面
+    const clean = events.filter(e => Number.isFinite(e.time) && Number.isFinite(e.dur));
+    if (clean.length !== events.length) {
+      errors.push({ line: 0, msg: '检测到无效时间戳或时值，已丢弃 ' + (events.length - clean.length) + ' 个事件' });
+    }
+    events = clean;
+    if (!Number.isFinite(absoluteTime)) {
+      absoluteTime = clean.length ? Math.max.apply(null, clean.map(e => e.time + e.dur)) : 0;
+      errors.push({ line: 0, msg: '总时长计算异常，已按最后一个有效事件修正' });
     }
 
     events.sort((a, b) => a.time - b.time);
