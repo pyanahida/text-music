@@ -155,7 +155,36 @@
           const n = parseNoteToken(tok, KEY_SIGNATURES[measureState.scale]);
           if (!n) { errors.push({ line: pLine.lineNo, msg: '无法识别 “' + tok + '”' }); continue; }
 
+          // [FIX] 延音线 "-": parseNoteToken 返回 { isTie: true }，没有 denom/dots。
+          // 旧代码没拦它，直接掉进 else 分支算 calcBeats(undefined, ...) => NaN，
+          // 污染 partBeats -> measureMaxBeats -> absoluteTime -> total = NaN 秒。
+          if (n.isTie) {
+            const tie = tieStates[pIdx];
+            if (!lastNoteInPart) {
+              errors.push({ line: pLine.lineNo, msg: '延音线 “-” 前面没有音符' });
+            } else {
+              tie.pending = true;
+              tie.midi = lastNoteInPart.midi;
+              tie.noteRef = lastNoteInPart;
+            }
+            continue;
+          }
+
           const processNote = (midi, durBeats, bpm) => {
+            // [FIX] 消费上一条延音线：把后一个音的时值并入前一个音，合并成一个长音。
+            // 只有前一个音还在本小节（尚未转成 events）时才能合并；
+            // 跨小节的 "-" 退化为两个独立音，保证时间轴与音数都不丢。
+            const tie = tieStates[pIdx];
+            if (tie.pending) {
+              tie.pending = false;
+              if (midi === tie.midi && measureNotes.indexOf(tie.noteRef) !== -1) {
+                tie.noteRef.durBeats += durBeats;
+                lastNoteInPart = tie.noteRef;
+                return; // 不新增音符；外层仍会执行 partBeats += groupBeats
+              }
+              // 跨小节 / 音高不一致：按普通音符继续发声
+            }
+
             let finalGain = lastNoteInPart ? lastNoteInPart.gain : (DYNAMICS['mf'] || 0.75);
             
             // 如果处于渐变状态，计算当前音的插值
