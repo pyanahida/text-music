@@ -38,11 +38,13 @@
   const statusEl = $('#status');
   const errorsEl = $('#errors');
 
-  // 只读层：用 pre 而不是 p，才能保住等宽字体、空格和换行
-  const view = document.createElement('pre');
+  // 只读层：div + 无边框 table（行号列 / 正文列两列天生对齐）
+  // 不再用 pre —— pre 里塞 table 属于无效 HTML，且折行时行号会跟丢
+  const view = document.createElement('div');
   view.id = 'scoreView';
   view.className = 'score-view';
   view.setAttribute('aria-label', '乐谱（播放中只读）');
+  view.setAttribute('role', 'img');
 
   let mode = 'idle';            // idle | playing | paused
   let wrapOn = false;           // false = 不换行横向滑动 / true = 自动换行
@@ -120,7 +122,10 @@
     const w = Math.max(1, String(musicCount).length);   // 动态列宽，跟最大编号位数走
 
     let musicNo = 0;
-    const html = lines.map((line, i) => {
+    // 每行一个 <tr>：td.ln-num 是 gutter，td.code 是正文。
+    // 行间用 \n 文本节点连接 —— 去掉所有标签后仍与源码逐字符一致，
+    // 空白不靠 CSS 撑，也就不存在"空白丢失"这回事。
+    const rows = lines.map((line, i) => {
       const ln = i + 1;
       const arr = byLine.get(ln) || [];
       let out = '';
@@ -137,9 +142,14 @@
       const label = isBlankRow(line)
         ? ' '.repeat(w)
         : String(++musicNo).padStart(w, ' ');
-      return '<span class="ln-num">' + label + '</span> ' + out;
-    }).join('\n');
+      // 分隔空格放进 code 单元格的首字符，gutter 只负责编号/占位
+      return '<tr><td class="ln-num">' + escapeHtml(label)
+           + '</td><td class="code"> ' + out + '</td></tr>';
+    });
 
+    const html = '<table class="score-table"><tbody>'
+               + rows.join('\n')
+               + '</tbody></table>';
     return { html: html, lnw: w };
   }
 

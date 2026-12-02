@@ -144,7 +144,7 @@ button {
 }
 
 /* ===== 播放期只读乐谱层 + 当前音黄色高亮 ===== */
-pre.score-view {
+div.score-view {
   width: 100%;
   height: 340px;
   resize: vertical;
@@ -158,20 +158,19 @@ pre.score-view {
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Courier New", monospace;
   font-size: 15px;
   line-height: 1.75;
-  white-space: pre;
   overflow: auto;
   outline: none;
   box-sizing: border-box;
   user-select: text;
 }
 
-pre.score-view .tk {
+.score-view .tk {
   border-radius: 3px;
   padding: 0 1px;
   transition: background-color .06s linear, color .06s linear;
 }
 
-pre.score-view .tk.on {
+.score-view .tk.on {
   background: #ffd54a;
   color: #17140a;
   font-weight: 600;
@@ -179,13 +178,12 @@ pre.score-view .tk.on {
 }
 
 /* ===== 自动换行 ↔ 出屏横向滑动 切换 ===== */
-textarea.wrap-on,
-pre.score-view.wrap-on {
+textarea.wrap-on {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
+  overflow-x: hidden;
 }
-textarea.wrap-on { overflow-x: hidden; }
 
 /* 按钮点亮态：跟高亮同一个黄，暗示"当前是换行模式" */
 #wrap[aria-pressed="true"] {
@@ -194,18 +192,50 @@ textarea.wrap-on { overflow-x: hidden; }
   color: #ffd54a;
 }
 
-/* ===== 播放期代码块式行号 ===== */
-/* 左侧让出 gutter；行号用负 margin 拉进去，净占位 0 → 折行内容仍对齐正文列 */
-pre.score-view {
-  padding-left: calc(16px + var(--lnw, 1ch) + 1ch);
+/* ===== 播放期代码块式行号：无边框 table，两列天生对齐 ===== */
+.score-view .score-table {
+  border: 0;
+  border-collapse: collapse;
+  border-spacing: 0;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  /* 默认：内容撑宽表格 → 容器出现横向滚动条 */
+  width: max-content;
+  min-width: 100%;
+  table-layout: auto;
 }
-pre.score-view .ln-num {
-  display: inline-block;
+.score-view .score-table td {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  line-height: inherit;
+  vertical-align: top;   /* 折行时行号始终贴住第一行 */
+}
+.score-view .score-table td.ln-num {
   width: var(--lnw, 1ch);
-  margin-left: calc(0ch - var(--lnw, 1ch) - 1ch);
+  min-width: var(--lnw, 1ch);
   text-align: right;
+  white-space: pre;      /* 占位空格必须原样保留 */
   color: #5b6789;
   user-select: none;
   -webkit-user-select: none;
   pointer-events: none;
+}
+.score-view .score-table td.code {
+  white-space: pre;      /* 默认不换行，出屏可横向滑 */
+}
+
+/* 自动换行：固定两列布局，折行只发生在 code 单元格内部 */
+.score-view.wrap-on .score-table {
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+}
+.score-view.wrap-on .score-table td.code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
