@@ -193,3 +193,19 @@ textarea.wrap-on { overflow-x: hidden; }
   border-color: rgba(255, 213, 74, .45);
   color: #ffd54a;
 }
+
+/* ===== 播放期代码块式行号 ===== */
+/* 左侧让出 gutter；行号用负 margin 拉进去，净占位 0 → 折行内容仍对齐正文列 */
+pre.score-view {
+  padding-left: calc(16px + var(--lnw, 1ch) + 1ch);
+}
+pre.score-view .ln-num {
+  display: inline-block;
+  width: var(--lnw, 1ch);
+  margin-left: calc(0ch - var(--lnw, 1ch) - 1ch);
+  text-align: right;
+  color: #5b6789;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+}

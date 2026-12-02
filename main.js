@@ -101,6 +101,8 @@
   }
 
   // 按 parser 给出的 token 列区间，把整份乐谱切成可高亮的 span
+  // 额外加"代码块式行号"：只给音乐行编号，# / ## 指令行与空行留等量空格占位
+  // 行号用真实空格文本 + 数字，纯文本去掉标签后仍与源码逐字符对齐（不怕空白丢失）
   function buildView(res, text) {
     const lines = text.split(/\r?\n/);
     const byLine = new Map();
@@ -110,7 +112,15 @@
     }
     for (const arr of byLine.values()) arr.sort((a, b) => a.start - b.start);
 
-    return lines.map((line, i) => {
+    const isBlankRow = (line) => {
+      const t = line.trim();
+      return t === '' || t.startsWith('#');
+    };
+    const musicCount = lines.filter((l) => !isBlankRow(l)).length;
+    const w = Math.max(1, String(musicCount).length);   // 动态列宽，跟最大编号位数走
+
+    let musicNo = 0;
+    const html = lines.map((line, i) => {
       const ln = i + 1;
       const arr = byLine.get(ln) || [];
       let out = '';
@@ -123,8 +133,14 @@
         cur = Math.min(s.end, line.length);
       }
       out += escapeHtml(line.slice(cur));
-      return out;
+
+      const label = isBlankRow(line)
+        ? ' '.repeat(w)
+        : String(++musicNo).padStart(w, ' ');
+      return '<span class="ln-num">' + label + '</span> ' + out;
     }).join('\n');
+
+    return { html: html, lnw: w };
   }
 
   function indexSpans() {
@@ -138,7 +154,9 @@
   function mountView(res, text) {
     if (!view.parentNode) {
       savedScroll = textarea.scrollTop;
-      view.innerHTML = buildView(res, text);
+      const built = buildView(res, text);
+      view.style.setProperty('--lnw', built.lnw + 'ch');
+      view.innerHTML = built.html;
       textarea.parentNode.replaceChild(view, textarea);
       view.scrollTop = 0;
       indexSpans();
