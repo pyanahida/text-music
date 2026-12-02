@@ -90,6 +90,7 @@
   function toggleWrap() {
     wrapOn = !wrapOn;
     applyWrap();
+    reflowPosition();   // 行高变了，原来的滚动位置会偏，重新定位一次
   }
 
   function renderErrors(errors) {
@@ -178,6 +179,48 @@
     textarea.scrollTop = savedScroll || 0;
   }
 
+  // 自动定位：把当前高亮滚到可视区中央。
+  // 不能用 offsetTop —— 只读层改成 table 后，span 的 offsetParent 变成 <td>，
+  // offsetTop 只表示"在本行单元格内的位置"（恒为 0 左右），于是
+  // target = 0 - clientHeight/2 < 0 → Math.max(0, …) 永远是 0，全屏时表现为"钉在顶部"。
+  // getBoundingClientRect 相对视口，与 offsetParent 结构无关，横屏 / F11 全屏都成立。
+  function scrollToActive(force) {
+    if (mode !== 'playing' || !view.parentNode || !activeEls.length) return;
+
+    const vr = view.getBoundingClientRect();
+    let top = Infinity, bottom = -Infinity;
+    for (let i = 0; i < activeEls.length; i++) {
+      const r = activeEls[i].getBoundingClientRect();
+      if (r.top < top) top = r.top;
+      if (r.bottom > bottom) bottom = r.bottom;   // 连音线合并的长音取整段包围盒
+    }
+    if (!Number.isFinite(top)) return;
+
+    // 元素相对"滚动容器 padding 顶"的位置，已隐含当前 scrollTop
+    const relTop = top - vr.top - (view.clientTop || 0);
+    const relBottom = bottom - vr.top - (view.clientTop || 0);
+    const center = (relTop + relBottom) / 2;
+    const h = view.clientHeight || 0;
+    if (h <= 0) return;
+
+    // 死区：已在中间 40% 就不动，避免 68ms 一个音的全屏连打把页面抖成筛子
+    if (!force && center >= h * 0.30 && center <= h * 0.70) return;
+
+    const maxScroll = Math.max(0, (view.scrollHeight || 0) - h);
+    const target = view.scrollTop + center - h / 2;
+    view.scrollTop = Math.min(maxScroll, Math.max(0, target));
+  }
+
+  // 横屏 / F11 全屏 / 旋转 / 切换换行后布局会变，等两帧稳定再重定位
+  function reflowPosition() {
+    if (mode !== 'playing' || !view.parentNode) return;
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        if (mode === 'playing' && view.parentNode) scrollToActive(true);
+      });
+    });
+  }
+
   // 逐帧根据播放时钟高亮"正在响"的音；连音线合并的长音整段一起亮
   function tick() {
     if (mode !== 'playing' || !cached) return;
@@ -206,11 +249,7 @@
           if (el) { el.classList.add('on'); activeEls.push(el); }
         }
         lastSig = sig;
-        if (activeEls.length) {
-          const el = activeEls[0];
-          const target = el.offsetTop - view.clientHeight / 2 + el.offsetHeight / 2;
-          view.scrollTop = Math.max(0, target);
-        }
+        scrollToActive(false);
       }
     }
     raf = requestAnimationFrame(tick);
@@ -417,6 +456,19 @@
 
   playBtn.addEventListener('click', onPlayClick);
   wrapBtn.addEventListener('click', toggleWrap);
+
+  // 横屏 / F11 全屏 / 窗口尺寸变化：布局稳定后重新定位当前音
+  // F11 属于浏览器 UI 全屏，不一定触发 fullscreenchange，但一定会触发 resize
+  const win = (typeof window !== 'undefined') ? window : null;
+  const doc = (typeof document !== 'undefined') ? document : null;
+  if (win && typeof win.addEventListener === 'function') {
+    win.addEventListener('resize', reflowPosition);
+    win.addEventListener('orientationchange', reflowPosition);
+  }
+  if (doc && typeof doc.addEventListener === 'function') {
+    doc.addEventListener('fullscreenchange', reflowPosition);
+    doc.addEventListener('webkitfullscreenchange', reflowPosition);
+  }
 
   stopBtn.addEventListener('click', function () {
     finish('■ 已停止');
