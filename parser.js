@@ -222,7 +222,7 @@
             continue;   // 不占时值
           }
 
-          const processNote = (midi, durBeats, bpm) => {
+          const processNote = (midi, durBeats, bpm, isSample) => {
             let finalGain = lastNoteInPart ? lastNoteInPart.gain : (DYNAMICS['mf'] || 0.75);
 
             if (isCresc) {
@@ -234,7 +234,7 @@
               finalGain = crescStartGain + (targetGain - crescStartGain) * t;
             }
 
-            const noteObj = { startBeat: partBeats, durBeats, midi, bpm, gain: finalGain, src, srcList: [src] };
+            const noteObj = { startBeat: partBeats, durBeats, midi, bpm, gain: finalGain, src, srcList: [src], isSample: !!isSample };
             measureNotes.push(noteObj);
             lastNoteInPart = noteObj;
           };
@@ -275,13 +275,13 @@
           if (!mergedByTie) {
             if (n.isChord) {
               for (const p of n.pitches) {
-                if (p.isPod) for (const exp of p.expanded) processNote(exp.midi, calcBeats(n.denom * exp.mul, measureState.beatUnit, exp.dots), measureState.bpm);
-                else processNote(p.midi, calcBeats(n.denom, measureState.beatUnit, p.dots), measureState.bpm);
+                if (p.isPod) for (const exp of p.expanded) processNote(exp.midi, calcBeats(n.denom * exp.mul, measureState.beatUnit, exp.dots), measureState.bpm, exp.isSample);
+                else processNote(p.midi, calcBeats(n.denom, measureState.beatUnit, p.dots), measureState.bpm, p.isSample);
               }
             } else if (n.isPod) {
-              for (const exp of n.expanded) processNote(exp.midi, calcBeats(n.denom * exp.mul, measureState.beatUnit, exp.dots), measureState.bpm);
+              for (const exp of n.expanded) processNote(exp.midi, calcBeats(n.denom * exp.mul, measureState.beatUnit, exp.dots), measureState.bpm, exp.isSample);
             } else {
-              processNote(n.midi, groupBeats, measureState.bpm);
+              processNote(n.midi, groupBeats, measureState.bpm, n.isSample);
             }
           }
           partBeats += groupBeats;   // 被合并的音不发声，但时间轴照常前进
@@ -296,11 +296,12 @@
         const ev = {
           time: absoluteTime + nt.startBeat * secPerBeat,
           midi: nt.midi,
-          freq: nt.midi === null ? null : midiToFreq(nt.midi),
+          freq: nt.isSample ? null : (nt.midi === null ? null : midiToFreq(nt.midi)),
           dur: nt.durBeats * secPerBeat,
           gain: nt.gain,
           src: nt.src,
-          srcList: nt.srcList ? nt.srcList.slice() : (nt.src ? [nt.src] : [])
+          srcList: nt.srcList ? nt.srcList.slice() : (nt.src ? [nt.src] : []),
+          isSample: !!nt.isSample
         };
         events.push(ev);
         noteToEvent.set(nt, ev);

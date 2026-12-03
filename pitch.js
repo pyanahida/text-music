@@ -8,14 +8,13 @@
     if (pitchStr.toUpperCase() === 'N') return { midi: null, isRest: true };
 
     // ===== X 记号（鼓谱 x 音符头）=====
-    // 约定：X 等价于 B4 —— 4X 与 4B4 完全同音，不写八度时默认第 4 八度。
-    // 可选带八度 / 临时记号：4X5 = B5、4X# = B#4、4X% = 还原 B4。
-    // 在这里做一次字符串规范化再走原有全部逻辑，因此自动继承：
-    // 调号、附点、连音线（同音高合并）、和弦、装饰音、力度、高亮定位。
+    // 语义：不生成正弦波，改播同目录下的 strike.mp3（采样音）。
+    // midi 固定为 71(B4) 只是给连音线做"同音高"判定用，不参与发声、不吃调号：
+    // 打击音没有音高，4X / 4X5 / 4X# 都触发同一个采样。
+    // isSample 会一路带到 parser 的 event 上，audio.js 据此改走 BufferSource。
     const xMatch = pitchStr.match(/^([Xx])(-?\d+)?([%#b♯♭×x]*)$/);
     if (xMatch) {
-      const oct = (xMatch[2] === undefined) ? '4' : xMatch[2];
-      pitchStr = 'B' + oct + (xMatch[3] || '');
+      return { midi: 71, isRest: false, letter: 'b', octave: 4, acc: 0, isSample: true };
     }
 
     let letter = null;
@@ -87,17 +86,18 @@
 
     const basePitch = parseBasePitch(basePitchStr, keySig);
     if (!basePitch) return null;
+    const isSample = !!basePitch.isSample;   // X 采样标记，跟着所有展开形态走
 
     // 1. 处理 {u} 八度叠加
     if (modType === 'u') {
       const expanded = [];
       // 主音
-      expanded.push({ midi: basePitch.midi, dots: dots, mul: 1 });
+      expanded.push({ midi: basePitch.midi, dots: dots, mul: 1, isSample: isSample });
       // 向上一个八度 (+12 半音)
       if (basePitch.midi !== null) {
-        expanded.push({ midi: basePitch.midi + 12, dots: dots, mul: 1 });
+        expanded.push({ midi: basePitch.midi + 12, dots: dots, mul: 1, isSample: isSample });
       } else {
-        expanded.push({ midi: null, dots: dots, mul: 1 });
+        expanded.push({ midi: null, dots: dots, mul: 1, isSample: isSample });
       }
       return { isPod: true, expanded: expanded };
     }
@@ -110,7 +110,8 @@
         expanded.push({
           midi: i % 2 === 0 ? basePitch.midi : upPitch.midi,
           dots: 0,
-          mul: 8
+          mul: 8,
+          isSample: isSample
         });
       }
       return { isPod: true, expanded: expanded };
@@ -119,7 +120,7 @@
     // 3. 处理普通装饰音 {pod}
     if (modType) {
       const expanded = [];
-      expanded.push({ midi: basePitch.midi, dots: dots, mul: 4 });
+      expanded.push({ midi: basePitch.midi, dots: dots, mul: 4, isSample: isSample });
 
       let stepDir = 0;
       let auxAcc = 0;
@@ -132,17 +133,17 @@
       if (stepDir !== 0 && !basePitch.isRest) {
         const neighborPitch = stepWhiteKey(basePitch, stepDir);
         if (neighborPitch.midi !== null) neighborPitch.midi += auxAcc;
-        expanded.push({ midi: neighborPitch.midi, dots: dots, mul: 4 });
+        expanded.push({ midi: neighborPitch.midi, dots: dots, mul: 4, isSample: isSample });
       } else {
-        expanded.push({ midi: null, dots: dots, mul: 4 });
+        expanded.push({ midi: null, dots: dots, mul: 4, isSample: isSample });
       }
 
-      expanded.push({ midi: basePitch.midi, dots: dots, mul: 2 });
+      expanded.push({ midi: basePitch.midi, dots: dots, mul: 2, isSample: isSample });
       return { isPod: true, expanded: expanded };
     }
 
     // 普通音
-    return { isPod: false, midi: basePitch.midi, dots: dots };
+    return { isPod: false, midi: basePitch.midi, dots: dots, isSample: isSample };
   }
 
   function parseNoteToken(tok, keySig) {
@@ -204,7 +205,7 @@
     if (parsed.isPod) {
       return { isPod: true, denom, expanded: parsed.expanded };
     } else {
-      return { denom, midi: parsed.midi, dots: parsed.dots };
+      return { denom, midi: parsed.midi, dots: parsed.dots, isSample: !!parsed.isSample };
     }
   }
 

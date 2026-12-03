@@ -55,6 +55,54 @@
   let activeEls = [];
   const spanMap = new Map();    // "line:start" -> <span class="tk">
 
+  // X 采样音：strike.mp3 与 index.html 同目录。用 baseURI 解析，
+  // 这样站点放在子目录 / 直接用 file:// 打开都能定位到正确位置。
+  const SAMPLE_URL = (function () {
+    try {
+      if (typeof document !== 'undefined' && document.baseURI && typeof URL === 'function') {
+        return new URL('strike.mp3', document.baseURI).href;
+      }
+    } catch (e) {}
+    return 'strike.mp3';
+  })();
+
+  // 回退：fetch 被 file:// 的 CORS 挡住时，改用 HTMLAudioElement 按播放时钟触发
+  const fallbackPool = [];
+  let poolIdx = 0;
+  let sampleQueue = [];        // [{ time, fired }]，每次从头播放时重建
+
+  function ensureFallbackPool() {
+    if (fallbackPool.length) return;
+    const A = (typeof globalThis !== 'undefined' && globalThis.Audio) ||
+              (typeof window !== 'undefined' && window.Audio);
+    if (typeof A !== 'function') return;
+    for (let i = 0; i < 10; i++) {
+      try {
+        const a = new A(SAMPLE_URL);
+        a.preload = 'auto';
+        fallbackPool.push(a);
+      } catch (e) { break; }
+    }
+  }
+
+  function strikeFallback() {
+    ensureFallbackPool();
+    if (!fallbackPool.length) return;
+    const a = fallbackPool[poolIdx++ % fallbackPool.length];
+    try {
+      a.pause();
+      a.currentTime = 0;
+      const p = a.play();
+      if (p && typeof p.catch === 'function') p.catch(function () {});
+    } catch (e) {}
+  }
+
+  function stopFallback() {
+    for (const a of fallbackPool) {
+      try { a.pause(); a.currentTime = 0; } catch (e) {}
+    }
+  }
+
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, (c) => (
       { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
@@ -226,12 +274,23 @@
     if (mode !== 'playing' || !cached) return;
     const t = MusicPlayer.getPosition();
     if (t >= 0) {
+      // 采样音回退：仅在 MP3 无法用 AudioBuffer 精确调度时启用。
+      // loading 期间不触发，避免解码完成后补调度造成双响；暂停时 t 冻结，天然不重播。
+      if (sampleQueue.length &&
+          typeof MusicPlayer.sampleState === 'function' &&
+          MusicPlayer.sampleState() === 'failed') {
+        for (let i = 0; i < sampleQueue.length; i++) {
+          const s = sampleQueue[i];
+          if (!s.fired && s.time <= t) { s.fired = true; strikeFallback(); }
+        }
+      }
+
       const keys = [];
       const seen = new Set();
       const evs = cached.res.events;
       for (let i = 0; i < evs.length; i++) {
         const ev = evs[i];
-        if (ev.freq === null) continue;           // 休止符不算"正在播放的音"
+        if (ev.freq === null && !ev.isSample) continue;  // 休止符不算"正在播放的音"
         if (ev.time <= t && t < ev.time + ev.dur) {
           const list = ev.srcList || (ev.src ? [ev.src] : []);
           for (let j = 0; j < list.length; j++) {
@@ -277,6 +336,8 @@
   function finish(statusText, cls) {
     stopTicker();
     MusicPlayer.stop(true);
+    stopFallback();
+    sampleQueue = [];
     clearHighlight();
     restoreTextarea();
     mode = 'idle';
@@ -299,7 +360,10 @@
       return;
     }
 
-    const noteCount = res.events.filter((e) => e.freq !== null).length;
+    // X 采样音 freq=null 但仍是"一个音"，要计入音数、参与高亮
+    const noteCount = res.events.filter((e) => e.freq !== null || e.isSample).length;
+    sampleQueue = res.events.filter((e) => e.isSample)
+                            .map((e) => ({ time: e.time, fired: false }));
 
     const ok = MusicPlayer.start(res.events, res.total, {
       onEnd: function () { finish('✅ 播放结束', 'ok'); }
@@ -328,6 +392,7 @@
       return;
     }
     stopTicker();
+    stopFallback();          // one-shot 采样无法续播，暂停即停；fired 标记保留，继续时不重敲
     clearHighlight();
     restoreTextarea();
     mode = 'paused';
@@ -497,6 +562,11 @@
 
   textarea.value = SAMPLE;
   applyWrap();          // 同步按钮文案、aria-pressed 与 textarea 的 wrap 属性
+  // 预加载 X 采样音：页面一打开就开始解码，点播放时通常已就绪；
+  // 失败（file:// / 文件未放置）也不阻塞，播放时自动走 HTMLAudioElement 回退
+  if (MusicPlayer && typeof MusicPlayer.loadSample === 'function') {
+    MusicPlayer.loadSample(SAMPLE_URL);
+  }
   setStatus('就绪');
 
 })();
