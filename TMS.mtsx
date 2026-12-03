@@ -74,7 +74,7 @@
         
         // Note
         "single_note": {
-            match: /([AB]0|[A-G][1-7]|C8|N)/
+            match: /([AB]0|[A-G][1-7]|C8|N|[Xx](-?\d+)?)/
             0: "note"
         }
         "note": {

@@ -7,6 +7,17 @@
   function parseBasePitch(pitchStr, keySig) {
     if (pitchStr.toUpperCase() === 'N') return { midi: null, isRest: true };
 
+    // ===== X 记号（鼓谱 x 音符头）=====
+    // 约定：X 等价于 B4 —— 4X 与 4B4 完全同音，不写八度时默认第 4 八度。
+    // 可选带八度 / 临时记号：4X5 = B5、4X# = B#4、4X% = 还原 B4。
+    // 在这里做一次字符串规范化再走原有全部逻辑，因此自动继承：
+    // 调号、附点、连音线（同音高合并）、和弦、装饰音、力度、高亮定位。
+    const xMatch = pitchStr.match(/^([Xx])(-?\d+)?([%#b♯♭×x]*)$/);
+    if (xMatch) {
+      const oct = (xMatch[2] === undefined) ? '4' : xMatch[2];
+      pitchStr = 'B' + oct + (xMatch[3] || '');
+    }
+
     let letter = null;
     let octave = null;
     let rest = pitchStr;
